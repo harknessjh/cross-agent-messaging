@@ -936,6 +936,44 @@ class ValidationProfileTests(unittest.TestCase):
                     self.assertFalse((target / ".git" / "cam1").exists())
                     self.assertFalse(state_root.exists())
 
+    def test_dirty_receipt_recovery_cannot_import_or_touch_project(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory)
+            copied, _git_bin = self.initialized_git_profile_root(base / "cam")
+            marker = base / "recovery-imported"
+            source = copied / "tools" / "cam1lib" / "acceptance_recovery.py"
+            source.write_bytes(
+                source.read_bytes()
+                + (
+                    "\nfrom pathlib import Path as _MarkerPath\n"
+                    f"_MarkerPath({str(marker)!r}).write_text('executed')\n"
+                ).encode()
+            )
+            for option in ("--project-root", "--project-r"):
+                with self.subTest(option=option):
+                    completed = subprocess.run(
+                        [
+                            sys.executable,
+                            "tools/cam1_project.py",
+                            option,
+                            str(base / "not-a-project"),
+                            "journal",
+                            "reconcile-accepted",
+                        ],
+                        cwd=copied,
+                        check=False,
+                        capture_output=True,
+                        text=True,
+                        timeout=20,
+                    )
+                    self.assertEqual(completed.returncode, 2, completed.stderr)
+                    self.assertEqual(
+                        json.loads(completed.stderr)["error"]["code"],
+                        "profile.executable_source_dirty",
+                    )
+                    self.assertFalse(marker.exists())
+                    self.assertFalse((base / "not-a-project").exists())
+
     def test_offline_non_git_facades_remain_available(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             copied = self.copied_profile_root(Path(directory))

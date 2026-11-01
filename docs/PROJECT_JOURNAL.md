@@ -175,6 +175,49 @@ and run `journal verify` with the same project options before deciding what to
 do. Do not repeat recovery automatically. A complete installed journal is no
 longer eligible for `recovery-status`'s partial-tail workflow.
 
+### Reconcile a known accepted send whose receipt was not journaled
+
+`transport.acceptance_unjournaled` means a send was accepted, not that it is
+safe to resend. Preserve the original CLI error JSON exactly in an owner-only
+regular file. After direct operator approval, a clean, committed CAM checkout
+can record the missing outcome without invoking either product:
+
+```bash
+"/CONFIRMED/CAM/REPO/.venv/bin/python" \
+  "/CONFIRMED/CAM/REPO/tools/cam1_project.py" \
+  --project-root "/absolute/path/to/target/project" \
+  journal reconcile-accepted \
+  --as-participant SENDER_COMMON_NAME \
+  --intent-record-id INTENT_RECORD_UUID \
+  --expected-intent-sha256 INTENT_RECORD_SHA256 \
+  --receipt-file "/private/preserved/accepted-error.json" \
+  --expected-receipt-sha256 EXACT_RECEIPT_FILE_SHA256 \
+  --confirm-project-id PROJECT_UUID \
+  --operator-reference "How the operator confirmed this scoped reconciliation"
+```
+
+This is intentionally a narrow repair. Under one project transaction it
+verifies the complete journal and lifecycle, the independently supplied intent
+and receipt digests, the sender and recipient bindings, and exactly one send
+attempt. It requires both a known accepted receipt and recipient-specific
+`message.inbound.validated` evidence linked to the exact sent bytes, with that
+message's lifecycle already committed. Receipt evidence alone does not qualify;
+neither does a shared lifecycle event without recipient validation. Unknown
+delivery, missing lifecycle state, competing attempts and conflicting outcomes
+remain blocked. Do not poll for new evidence or reconstruct a receipt to pass
+these checks.
+
+The only mutation is one ordinary `transport.accepted` record. Its
+`reconciliation` attributes retain the exact receipt JSON, digest, operator
+reference, validation profile and corroborating record pointers. No earlier
+record, envelope, lifecycle state or projection is rewritten. The receipt is
+operator-supplied audit evidence, not authentication or new action authority.
+An already matching outcome returns `already_recorded` without another append;
+a different receipt never overwrites it. If an append reports
+`recovery.append_unconfirmed`, preserve the output, verify the journal and
+explicitly reconcile again only after inspection; never resend the envelope.
+An incomplete tail still needs the separate partial-tail procedure above.
+
 The current reference implementation accepts at most 100,000 records and 128
 MiB of journal bytes. It fails closed at either limit and does not yet provide
 rollover, compaction, or archival continuation. Those are implementation

@@ -1216,6 +1216,12 @@ Operational recovery rules:
   without borrowing companion fields. More than one process-backed row, more
   than one eligible fallback row, or inconsistent fresh evidence remains
   ambiguous and fails closed.
+- **Acceptance is known but its receipt was not journaled:** preserve the exact
+  `transport.acceptance_unjournaled` output and do not resend. With direct
+  operator approval, [receipt reconciliation](PROJECT_JOURNAL.md#reconcile-a-known-accepted-send-whose-receipt-was-not-journaled)
+  can append the missing outcome only when the original receipt and exact
+  recipient validation both corroborate an already committed lifecycle. It
+  makes no product call. Missing or conflicting proof stays blocked.
 - **Transport receipt is absent:** delivery is unknown and the attempt is
   mechanically non-retriable unless the journal explicitly proves dispatch
   was not attempted. Do not otherwise resend; inspect the journal and follow

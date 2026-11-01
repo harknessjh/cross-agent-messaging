@@ -1773,6 +1773,13 @@ Remote Control, cloud sessions, cross-host delivery, and locally observed Codex 
   act on it. Send a fresh status inquiry or operator-authorized renewal only
   under section 16.
 
+The reference implementation also has a narrow, operator-confirmed
+[receipt reconciliation command](docs/PROJECT_JOURNAL.md#reconcile-a-known-accepted-send-whose-receipt-was-not-journaled)
+for known acceptance whose outcome append failed. It requires the original
+receipt, exact recipient validation and an already committed lifecycle; it
+only appends the missing outcome. It is not a retry, a substitute for missing
+delivery evidence, or a new wire transition.
+
 ### Claude message is held or refused
 
 - Treat that result as authoritative.
