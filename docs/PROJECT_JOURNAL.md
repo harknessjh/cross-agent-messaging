@@ -177,10 +177,24 @@ longer eligible for `recovery-status`'s partial-tail workflow.
 
 ### Reconcile a known accepted send whose receipt was not journaled
 
-`transport.acceptance_unjournaled` means a send was accepted, not that it is
-safe to resend. Preserve the original CLI error JSON exactly in an owner-only
-regular file. After direct operator approval, a clean, committed CAM checkout
-can record the missing outcome without invoking either product:
+**Do not resend.** `transport.acceptance_unjournaled` means the product
+accepted the send but CAM could not confirm the journal write. Preserve the
+original CLI error JSON byte for byte, including any final newline. Use an
+absolute path to an owner-only regular file (mode `0600`, one hard link,
+at most 8,192 bytes) in a private directory (mode `0700`). Keep it outside
+the repository. The journal will retain the entire file. Never include
+secrets, a transcript or reconstructed evidence.
+
+**Check before replacing either session.** Both participants must still be
+bound to the original vendor, common name and full session UUID. A label
+change on the same UUID is fine. A replacement UUID, stale binding or
+retirement blocks this command. Do not change a binding to force a repair.
+
+Verify the journal and compare the receipt's intent summary with the
+original outbound intent. Obtain direct operator confirmation of the project,
+sender, intent, intent record digest and exact receipt file digest. Supply
+both SHA-256 values as 64 lowercase hex digits and a specific, single-line
+operator reference. Run the command from a clean, approved CAM checkout.
 
 ```bash
 "/CONFIRMED/CAM/REPO/.venv/bin/python" \
@@ -193,30 +207,75 @@ can record the missing outcome without invoking either product:
   --receipt-file "/private/preserved/accepted-error.json" \
   --expected-receipt-sha256 EXACT_RECEIPT_FILE_SHA256 \
   --confirm-project-id PROJECT_UUID \
-  --operator-reference "How the operator confirmed this scoped reconciliation"
+  --operator-reference "DIRECT_OPERATOR_REFERENCE"
 ```
 
-This is intentionally a narrow repair. Under one project transaction it
-verifies the complete journal and lifecycle, the independently supplied intent
-and receipt digests, the sender and recipient bindings, and exactly one send
-attempt. It requires both a known accepted receipt and recipient-specific
-`message.inbound.validated` evidence linked to the exact sent bytes, with that
-message's lifecycle already committed. Receipt evidence alone does not qualify;
-neither does a shared lifecycle event without recipient validation. Unknown
-delivery, missing lifecycle state, competing attempts and conflicting outcomes
-remain blocked. Do not poll for new evidence or reconstruct a receipt to pass
-these checks.
+Replace all placeholders. CAM rejects the literal `DIRECT_OPERATOR_REFERENCE`.
+Approval covers only this repair and grants no authority to act on a message.
 
-The only mutation is one ordinary `transport.accepted` record. Its
-`reconciliation` attributes retain the exact receipt JSON, digest, operator
-reference, validation profile and corroborating record pointers. No earlier
-record, envelope, lifecycle state or projection is rewritten. The receipt is
-operator-supplied audit evidence, not authentication or new action authority.
-An already matching outcome returns `already_recorded` without another append;
-a different receipt never overwrites it. If an append reports
-`recovery.append_unconfirmed`, preserve the output, verify the journal and
-explicitly reconcile again only after inspection; never resend the envelope.
-An incomplete tail still needs the separate partial-tail procedure above.
+Under one project transaction CAM verifies the chain, replays the state and
+requires all of the following evidence.
+
+- Exactly one outbound attempt matches the message. Its ID, sequence,
+  event type and record digest agree with the receipt's intent summary.
+  A recorded Codex queue address must match the bound thread UUID. A
+  recorded Claude address must have the qualified name and ref format.
+  CAM neither looks up nor reuses that historical route.
+  The error reports `delivery_state: accepted` and a receipt UUID that
+  has not been used for another intent.
+- Exactly one lifecycle event committed the same bytes after the intent.
+  A failure to reacquire the lock can leave both lifecycle fields absent
+  from the error. A failure writing the outcome after lifecycle commit
+  reports `lifecycle_state_committed: true`. If present, `lifecycle_record`
+  must identify that event by ID and sequence.
+- The intended recipient's `message.inbound.validated` links to a
+  `message.inbound.observed` with the exact sent bytes and confirms lifecycle
+  commitment. The sender or the recipient can have committed the lifecycle.
+  A shared lifecycle event alone, a hold or an observation alone cannot
+  establish recipient validation.
+
+Unknown delivery, competing attempts and conflicting outcomes stay blocked.
+One case has no automatic resolution. If the first acknowledgment reaches
+intake at or after an unconfirmed root expires, validating it can require
+the very `transport.accepted` record that is missing. Without the recipient
+validation, reconciliation stops with `recovery.recipient_proof_missing`.
+Preserve the evidence for operator review. Do not manufacture intake,
+poll the peer, resend the envelope or repeat a repair automatically.
+
+#### What the command records
+
+`reconciled` appends one ordinary `transport.accepted` record. The command
+never invokes either product, rewrites history or changes lifecycle state
+or projections. `already_recorded` identifies an existing matching outcome
+and writes nothing. The outer `observed_at` on a repaired record is the
+time of reconciliation. An ordinary send records when CAM observed acceptance.
+
+The [CAM-ACCEPTANCE-RECOVERY/1 schema](../schemas/cam-acceptance-recovery-1.schema.json)
+defines `attributes.reconciliation` for new repairs.
+
+| Field | Meaning |
+| --- | --- |
+| `format` | `CAM-ACCEPTANCE-RECOVERY/1` |
+| `operator_reference`, `as_participant_id` | Direct confirmation reference and original sender participant ID |
+| `intent_record_sha256` | Digest of the guarded outbound intent |
+| `receipt_evidence_sha256`, `receipt_evidence_utf8` | Digest and exact UTF-8 content of the private error file |
+| `recipient_validation`, `lifecycle_record` | Redacted summaries of the two corroborating journal events |
+| `validation_profile` | CAM source and runtime evidence for the repair |
+| `dispatch_attempted` | Always `false` for the repair itself. The original send was dispatched. |
+
+On either write error below, preserve the output and run `journal verify`
+with the same project options before any further decision.
+
+- `recovery.append_unconfirmed` reports `mutation_state: unknown`. The
+  record may already exist. Inspect the intent and outcomes before
+  considering another explicitly approved reconciliation.
+- `recovery.cleanup_failed` reports `mutation_state: committed`. CAM
+  confirmed the append before the transaction failed to close. Compare the
+  reported record ID, sequence and digest with the verified journal.
+
+An incomplete tail requires the separate partial-tail procedure above.
+
+### Journal limits and transactions
 
 The current reference implementation accepts at most 100,000 records and 128
 MiB of journal bytes. It fails closed at either limit and does not yet provide

@@ -7,16 +7,31 @@ from __future__ import annotations
 
 import datetime as dt
 import hashlib
+import json
 import re
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
+from jsonschema import Draft202012Validator, FormatChecker
+
 from . import inbound, journal, onboarding, participants, project, state
 from .protocol import CamUsageError, parse_exact_bytes
+from .validation import _uuid_values_equal
 
 MAX_RECEIPT_BYTES = 8192
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+
+
+@lru_cache(maxsize=1)
+def _validator() -> Draft202012Validator:
+    path = project.REPOSITORY_ROOT / "schemas" / "cam-acceptance-recovery-1.schema.json"
+    schema = json.loads(path.read_text(encoding="utf-8"))
+    Draft202012Validator.check_schema(schema)
+    return Draft202012Validator(schema, format_checker=FormatChecker())
 
 
 def _require(condition: bool, code: str, detail: str) -> None:
@@ -35,6 +50,15 @@ def _object(value: Any) -> dict[str, Any]:
     return value if isinstance(value, dict) else {}
 
 
+def _matches_record(pointer: Any, record: dict[str, Any], *extra: str) -> bool:
+    """Compare the emitter's exact summary, including the JSON integer type."""
+    return (
+        isinstance(pointer, dict)
+        and type(pointer.get("sequence")) is int
+        and pointer == {key: record[key] for key in ("record_id", "sequence", *extra)}
+    )
+
+
 def _endpoint(participant: participants.Participant, wire: Any) -> bool:
     endpoint = _object(wire)
     return (
@@ -42,8 +66,60 @@ def _endpoint(participant: participants.Participant, wire: Any) -> bool:
         and participant.binding is not None
         and endpoint.get("vendor") == participant.vendor
         and endpoint.get("agent_name") == participant.common_name
-        and endpoint.get("session_id") == participant.binding.session_id
+        and _uuid_values_equal(
+            endpoint.get("session_id"), participant.binding.session_id
+        )
     )
+
+
+def _historical_route(recipient: participants.Participant, address: Any) -> bool:
+    """Check the recorded address without resolving or using a live route."""
+    if recipient.binding is None or not isinstance(address, str) or len(address) > 512:
+        return False
+    if recipient.vendor == "codex":
+        return _uuid_values_equal(address, recipient.binding.session_id)
+    return (
+        recipient.vendor == "claude-code"
+        and participants.CLAUDE_ROUTE_PATTERN.fullmatch(address) is not None
+    )
+
+
+def _matches_acceptance(attributes: dict[str, Any], expected: dict[str, Any]) -> bool:
+    # Use UUID equality for the wire ID. Journal readers link intent IDs by
+    # their exact spelling, so a noncanonical link can only block recovery.
+    if not _uuid_values_equal(attributes.get("message_id"), expected["message_id"]):
+        return False
+    return attributes.get("lifecycle_state_committed") is True and all(
+        attributes.get(key) == value
+        for key, value in expected.items()
+        if key != "message_id"
+    )
+
+
+@contextmanager
+def _recovery_transaction(
+    binding: project.ProjectBinding, intent_record_id: str
+) -> Iterator[tuple[project.ProjectTransaction, dict[str, Any]]]:
+    """Keep the append result even if the enclosing lock fails to release."""
+    mutation: dict[str, Any] = {}
+    try:
+        with project.project_transaction(binding) as transaction:
+            yield transaction, mutation
+    except (project.ProjectError, OSError) as error:
+        if not mutation:
+            raise
+        if mutation["mutation_state"] == "committed":
+            failure = CamUsageError(
+                "recovery.cleanup_failed",
+                "receipt committed but transaction cleanup failed. Verify the record and never resend",
+            )
+        else:
+            failure = CamUsageError(
+                "recovery.append_unconfirmed",
+                "receipt append did not confirm. Verify the journal before explicit reconciliation again. Never resend",
+            )
+        failure.audit = {"intent_record_id": intent_record_id, **mutation}
+        raise failure from error
 
 
 def reconcile_accepted(
@@ -73,14 +149,10 @@ def reconcile_accepted(
             "digest",
             "supply complete lowercase SHA-256 guards",
         )
-    _require(
-        isinstance(operator_reference, str)
-        and bool(operator_reference.strip())
-        and len(operator_reference) <= 1000
-        and not any(c in operator_reference for c in "\x00\r\n"),
-        "operator_reference",
-        "record the direct operator confirmation on one nonempty line",
-    )
+    try:
+        operator_reference = journal.recovery_operator_reference(operator_reference)
+    except journal.JournalError as error:
+        raise CamUsageError("recovery.operator_reference", error.detail) from error
     evidence_raw = project.read_private_bytes(
         Path(receipt_file), max_bytes=MAX_RECEIPT_BYTES
     )
@@ -101,7 +173,8 @@ def reconcile_accepted(
         "receipt",
         "require the original known-accepted, unjournaled CLI receipt",
     )
-    with project.project_transaction(binding) as transaction:
+    validator = _validator()
+    with _recovery_transaction(binding, intent_record_id) as (transaction, mutation):
         # Replay validates the full chain and historical lifecycle, not caches.
         snapshot = state.StateStore(binding).snapshot(transaction=transaction)
         records = journal.replay_records(binding)
@@ -116,11 +189,9 @@ def reconcile_accepted(
         )
         assert intent is not None
         _require(
-            audit.get("intent_record")
-            == {
-                key: intent[key]
-                for key in ("record_id", "sequence", "event_type", "record_sha256")
-            },
+            _matches_record(
+                audit.get("intent_record"), intent, "event_type", "record_sha256"
+            ),
             "receipt_intent",
             "receipt evidence does not identify this exact intent record",
         )
@@ -130,20 +201,26 @@ def reconcile_accepted(
         envelope = parse_exact_bytes(raw)
         values = intent["attributes"]
         sender = snapshot.roster.select(as_participant)
-        recipient = snapshot.roster.select(values.get("recipient_participant_id"))
+        recipient_id = values.get("recipient_participant_id")
+        _require(
+            _uuid(recipient_id),
+            "endpoints",
+            "intent requires a recipient participant UUID",
+        )
+        recipient = snapshot.roster.participants.get(recipient_id)
         _require(
             sender.participant_id == values.get("sender_participant_id")
+            and recipient is not None
             and recipient.participant_id == values.get("participant_id")
             and _endpoint(sender, envelope.get("claimed_sender"))
             and _endpoint(recipient, envelope.get("recipient"))
             and recipient.binding is not None
             and values.get("recipient_session_id") == recipient.binding.session_id
-            and values.get("message_id") == envelope.get("message_id")
+            and _uuid_values_equal(values.get("message_id"), envelope.get("message_id"))
             and values.get("message_type") == envelope.get("type")
             and values.get("transport")
             == participants.VENDOR_ROUTE_TRANSPORT[recipient.vendor]
-            and isinstance(values.get("route_address"), str)
-            and bool(values["route_address"]),
+            and _historical_route(recipient, values.get("route_address")),
             "endpoints",
             "intent and envelope must match the selected bound participants",
         )
@@ -153,7 +230,7 @@ def reconcile_accepted(
             for record in records
             if record["event_type"] == "message.outbound.intent"
             and (
-                record["attributes"].get("message_id") == message_id
+                _uuid_values_equal(record["attributes"].get("message_id"), message_id)
                 or journal.decode_exact_message(record) == raw
             )
         ]
@@ -174,6 +251,18 @@ def reconcile_accepted(
             "lifecycle_missing",
             "the exact message must already have one valid committed lifecycle event",
         )
+        # A lost post-send lock reports neither field. A failed outcome write
+        # after lifecycle commit reports true and may also name that event.
+        if "lifecycle_state_committed" in audit or "lifecycle_record" in audit:
+            _require(
+                audit.get("lifecycle_state_committed") is True
+                and (
+                    "lifecycle_record" not in audit
+                    or _matches_record(audit["lifecycle_record"], committed[0])
+                ),
+                "receipt_lifecycle",
+                "receipt evidence conflicts with the committed lifecycle event",
+            )
         validations = []
         for record in records:
             if record["event_type"] != "message.inbound.validated":
@@ -184,7 +273,7 @@ def reconcile_accepted(
                 by_id.get(observed_id) if isinstance(observed_id, str) else None
             )
             if (
-                attrs.get("message_id") == message_id
+                _uuid_values_equal(attrs.get("message_id"), message_id)
                 and attrs.get("sender_participant_id") == sender.participant_id
                 and attrs.get("recipient_participant_id") == recipient.participant_id
                 and attrs.get("assessment") == "validated"
@@ -205,12 +294,16 @@ def reconcile_accepted(
             record
             for record in records
             if record["event_type"] in {"transport.accepted", "transport.not_accepted"}
-            and record["attributes"].get("intent_record_id") == intent_record_id
+            and _uuid_values_equal(
+                record["attributes"].get("intent_record_id"), intent_record_id
+            )
         ]
         _require(
             not any(
                 record["event_type"] == "transport.accepted"
-                and record["attributes"].get("transport_receipt_id") == receipt
+                and _uuid_values_equal(
+                    record["attributes"].get("transport_receipt_id"), receipt
+                )
                 and record["attributes"].get("intent_record_id") != intent_record_id
                 for record in records
             ),
@@ -231,10 +324,7 @@ def reconcile_accepted(
                 len(outcomes) == 1
                 and outcomes[0]["event_type"] == "transport.accepted"
                 and outcomes[0]["sequence"] > intent["sequence"]
-                and all(
-                    outcomes[0]["attributes"].get(k) == v for k, v in expected.items()
-                )
-                and outcomes[0]["attributes"].get("lifecycle_state_committed") is True,
+                and _matches_acceptance(outcomes[0]["attributes"], expected),
                 "outcome_conflict",
                 "an existing or conflicting outcome cannot be replaced by recovery",
             )
@@ -260,24 +350,25 @@ def reconcile_accepted(
                 "dispatch_attempted": False,
             },
         }
-        try:
-            record = journal.append_record(
-                binding,
-                event_type="transport.accepted",
-                attributes=attributes,
-                now=now,
-                transaction=transaction,
-            )
-        except (project.ProjectError, OSError) as error:
-            failure = CamUsageError(
-                "recovery.append_unconfirmed",
-                "receipt append did not confirm; verify the journal before explicit reconciliation again; never resend",
-            )
-            failure.audit = {
-                "mutation_state": "unknown",
-                "intent_record_id": intent_record_id,
-            }
-            raise failure from error
+        _require(
+            validator.is_valid(attributes["reconciliation"]),
+            "audit_format",
+            "reconciliation evidence failed its journal schema",
+        )
+        mutation["mutation_state"] = "unknown"
+        record = journal.append_record(
+            binding,
+            event_type="transport.accepted",
+            attributes=attributes,
+            now=now,
+            transaction=transaction,
+        )
+        mutation.update(
+            mutation_state="committed",
+            record_id=record["record_id"],
+            sequence=record["sequence"],
+            record_sha256=record["record_sha256"],
+        )
         return {
             "ok": True,
             "status": "reconciled",

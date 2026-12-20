@@ -33,6 +33,7 @@ GIT_EXECUTABLE_CANDIDATES = (
 REQUIRED_PROFILE_PATHS = (
     "cam-1.schema.json",
     "requirements.txt",
+    "schemas/cam-acceptance-recovery-1.schema.json",
     "schemas/cam-journal-record-1.schema.json",
     "schemas/cam-project-binding-1.schema.json",
     "schemas/cam-product-executable-approval-1.schema.json",

@@ -1775,10 +1775,12 @@ Remote Control, cloud sessions, cross-host delivery, and locally observed Codex 
 
 The reference implementation also has a narrow, operator-confirmed
 [receipt reconciliation command](docs/PROJECT_JOURNAL.md#reconcile-a-known-accepted-send-whose-receipt-was-not-journaled)
-for known acceptance whose outcome append failed. It requires the original
-receipt, exact recipient validation and an already committed lifecycle; it
-only appends the missing outcome. It is not a retry, a substitute for missing
-delivery evidence, or a new wire transition.
+for known acceptance whose outcome append failed. Both current participant
+bindings MUST match the original endpoints. The original receipt, one
+matching intent, a committed lifecycle event and recipient validation of
+the exact bytes MUST agree. The command can only append the missing
+`transport.accepted` outcome. It MUST NOT dispatch the envelope, create a
+lifecycle transition or override a conflicting outcome.
 
 ### Claude message is held or refused
 

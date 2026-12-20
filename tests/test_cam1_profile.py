@@ -156,6 +156,19 @@ class ValidationProfileTests(unittest.TestCase):
                     after.validation_profile_sha256,
                 )
 
+    def test_receipt_recovery_code_and_schema_are_required_profile_inputs(self) -> None:
+        self.assertLessEqual(
+            {
+                "schemas/cam-acceptance-recovery-1.schema.json",
+                "tools/cam1lib/acceptance_recovery.py",
+            },
+            set(profile.REQUIRED_PROFILE_PATHS),
+        )
+        self.assertEqual(
+            profile._cam1_bootstrap._SOURCE_PATHS["tools.cam1lib.acceptance_recovery"],
+            "cam1lib/acceptance_recovery.py",
+        )
+
     def test_profile_closes_over_approval_recovery_code_and_schema(self) -> None:
         expected = {
             "schemas/cam-product-executable-approval-1.schema.json",

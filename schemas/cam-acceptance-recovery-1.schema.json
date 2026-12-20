@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$comment": "Copyright © 2026 John Harkness. Licensed under the PolyForm Noncommercial License 1.0.0. See LICENSE.",
+  "title": "CAM journal-only transport.accepted reconciliation evidence",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "format", "operator_reference", "as_participant_id", "intent_record_sha256",
+    "receipt_evidence_sha256", "receipt_evidence_utf8", "recipient_validation",
+    "lifecycle_record", "validation_profile", "dispatch_attempted"
+  ],
+  "properties": {
+    "format": { "const": "CAM-ACCEPTANCE-RECOVERY/1" },
+    "operator_reference": {
+      "type": "string", "minLength": 1, "maxLength": 1000,
+      "pattern": "\\S",
+      "not": { "pattern": "[\\u0000\\r\\n]|^\\s*DIRECT_OPERATOR_REFERENCE\\s*$" }
+    },
+    "as_participant_id": { "$ref": "#/$defs/uuid" },
+    "intent_record_sha256": { "$ref": "#/$defs/sha256" },
+    "receipt_evidence_sha256": { "$ref": "#/$defs/sha256" },
+    "receipt_evidence_utf8": { "type": "string", "minLength": 1, "maxLength": 8192 },
+    "recipient_validation": {
+      "$ref": "#/$defs/recordSummary",
+      "properties": {
+        "event_type": { "const": "message.inbound.validated" },
+        "message": { "type": "null" }
+      }
+    },
+    "lifecycle_record": {
+      "$ref": "#/$defs/recordSummary",
+      "properties": {
+        "event_type": { "enum": ["state.lifecycle.root_registered", "state.lifecycle.reply_applied"] },
+        "message": { "$ref": "#/$defs/redactedMessage" }
+      }
+    },
+    "validation_profile": {
+      "type": "object",
+      "required": ["format", "validation_profile_sha256", "component_count", "source_control", "runtime"],
+      "properties": {
+        "format": { "const": "CAM-VALIDATION-PROFILE/1" },
+        "validation_profile_sha256": { "$ref": "#/$defs/sha256" },
+        "component_count": { "type": "integer", "minimum": 1 },
+        "source_control": { "type": "object" },
+        "runtime": { "type": "object" }
+      }
+    },
+    "dispatch_attempted": { "const": false }
+  },
+  "$defs": {
+    "uuid": { "type": "string", "format": "uuid" },
+    "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$", "maxLength": 64 },
+    "recordSummary": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "sequence", "record_id", "project_id", "recorded_at", "event_type",
+        "previous_record_sha256", "record_sha256", "message", "attributes"
+      ],
+      "properties": {
+        "sequence": { "type": "integer", "minimum": 1 },
+        "record_id": { "$ref": "#/$defs/uuid" },
+        "project_id": { "$ref": "#/$defs/uuid" },
+        "recorded_at": { "type": "string", "format": "date-time" },
+        "event_type": { "type": "string" },
+        "previous_record_sha256": { "$ref": "#/$defs/sha256" },
+        "record_sha256": { "$ref": "#/$defs/sha256" },
+        "message": {},
+        "attributes": { "const": "<redacted>" }
+      }
+    },
+    "redactedMessage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["encoding", "byte_length", "sha256", "content"],
+      "properties": {
+        "encoding": { "const": "base64" },
+        "byte_length": { "type": "integer", "minimum": 1 },
+        "sha256": { "$ref": "#/$defs/sha256" },
+        "content": { "const": "<redacted>" }
+      }
+    }
+  }
+}

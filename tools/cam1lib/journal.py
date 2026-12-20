@@ -860,6 +860,17 @@ def _recovery_text(value: str, *, label: str, maximum: int) -> str:
     return value
 
 
+def recovery_operator_reference(value: str) -> str:
+    """Require a specific confirmation for either journal recovery command."""
+    reference = _recovery_text(value, label="operator_reference", maximum=1000)
+    if reference.strip() == "DIRECT_OPERATOR_REFERENCE":
+        raise JournalError(
+            "journal.recovery_operator_reference",
+            "replace DIRECT_OPERATOR_REFERENCE with the actual operator confirmation",
+        )
+    return reference
+
+
 def recover_partial_tail(
     project: ProjectBinding,
     *,
@@ -884,9 +895,7 @@ def recover_partial_tail(
             "confirmed project ID does not match the bound project",
         )
     normalized_reason = _recovery_text(reason, label="reason", maximum=500)
-    normalized_reference = _recovery_text(
-        operator_reference, label="operator_reference", maximum=1000
-    )
+    normalized_reference = recovery_operator_reference(operator_reference)
     if transaction is None:
         transaction = current_project_transaction(project)
     if transaction is None:

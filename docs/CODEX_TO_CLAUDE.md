@@ -1220,8 +1220,10 @@ Operational recovery rules:
   `transport.acceptance_unjournaled` output and do not resend. With direct
   operator approval, [receipt reconciliation](PROJECT_JOURNAL.md#reconcile-a-known-accepted-send-whose-receipt-was-not-journaled)
   can append the missing outcome only when the original receipt and exact
-  recipient validation both corroborate an already committed lifecycle. It
-  makes no product call. Missing or conflicting proof stays blocked.
+  recipient validation both corroborate an already committed lifecycle.
+  Check before replacing either bound session. A replacement UUID blocks
+  repair, as does missing or conflicting proof. The command makes no
+  product call.
 - **Transport receipt is absent:** delivery is unknown and the attempt is
   mechanically non-retriable unless the journal explicitly proves dispatch
   was not attempted. Do not otherwise resend; inspect the journal and follow
