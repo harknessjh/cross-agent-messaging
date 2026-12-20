@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from tools.cam1lib import (
+    acceptance_recovery,
     compatibility_cli,
     inbound,
     journal,
@@ -119,6 +120,17 @@ def _parser() -> argparse.ArgumentParser:
     recover_parser.add_argument("--confirm-project-id", required=True)
     recover_parser.add_argument("--reason", required=True)
     recover_parser.add_argument("--operator-reference", required=True)
+    reconcile_parser = journal_commands.add_parser(
+        "reconcile-accepted",
+        help="record a proven orphaned acceptance without sending or changing lifecycle",
+    )
+    reconcile_parser.add_argument("--as-participant", required=True)
+    reconcile_parser.add_argument("--intent-record-id", required=True)
+    reconcile_parser.add_argument("--expected-intent-sha256", required=True)
+    reconcile_parser.add_argument("--receipt-file", required=True)
+    reconcile_parser.add_argument("--expected-receipt-sha256", required=True)
+    reconcile_parser.add_argument("--confirm-project-id", required=True)
+    reconcile_parser.add_argument("--operator-reference", required=True)
     tail_parser = journal_commands.add_parser(
         "tail", help="show a bounded tail with messages and attributes redacted"
     )
@@ -404,6 +416,20 @@ def _handle_project(args: argparse.Namespace) -> int:
 
 
 def _handle_journal(args: argparse.Namespace, binding: project.ProjectBinding) -> int:
+    if args.journal_command == "reconcile-accepted":
+        _emit(
+            acceptance_recovery.reconcile_accepted(
+                binding,
+                as_participant=args.as_participant,
+                intent_record_id=args.intent_record_id,
+                expected_intent_sha256=args.expected_intent_sha256,
+                receipt_file=args.receipt_file,
+                expected_receipt_sha256=args.expected_receipt_sha256,
+                confirm_project_id=args.confirm_project_id,
+                operator_reference=args.operator_reference,
+            )
+        )
+        return 0
     if args.journal_command == "append":
         if args.event_type.startswith(
             ("state.", "message.", "transport.", "journal.", "compatibility.")

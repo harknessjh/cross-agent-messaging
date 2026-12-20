@@ -47,6 +47,7 @@ _SOURCE_PATHS = {
     "tools.cam1_transport_products": "cam1_transport_products.py",
     "tools.cam1_transport_retry": "cam1_transport_retry.py",
     "tools.cam1lib": "cam1lib/__init__.py",
+    "tools.cam1lib.acceptance_recovery": "cam1lib/acceptance_recovery.py",
     "tools.cam1lib.builders": "cam1lib/builders.py",
     "tools.cam1lib.causal": "cam1lib/causal.py",
     "tools.cam1lib.cli": "cam1lib/cli.py",

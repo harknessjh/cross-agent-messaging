@@ -336,6 +336,22 @@ class ProjectJournalTests(ProjectTestCase):
         self.assertEqual(partial_context.exception.code, "journal.partial_record")
         self.assertEqual(binding.journal_path.read_bytes(), partial)
 
+    def test_partial_tail_recovery_refuses_placeholder_before_archiving(self):
+        binding = self.initialize()
+        damaged = b'{"incomplete":'
+        binding.journal_path.write_bytes(damaged)
+        with self.assertRaises(journal.JournalError) as caught:
+            journal.recover_partial_tail(
+                binding,
+                expected_journal_sha256=hashlib.sha256(damaged).hexdigest(),
+                confirm_project_id=binding.project_id,
+                reason="Synthetic incomplete record",
+                operator_reference=" DIRECT_OPERATOR_REFERENCE ",
+            )
+        self.assertEqual(caught.exception.code, "journal.recovery_operator_reference")
+        self.assertEqual(binding.journal_path.read_bytes(), damaged)
+        self.assertFalse((binding.project_dir / "recovery").exists())
+
     def test_partial_tail_recovery_archives_exact_bytes_and_preserves_prefix(
         self,
     ) -> None:

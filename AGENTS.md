@@ -282,6 +282,11 @@ For every cross-session message:
     for a complete malformed line, an invalid prefix, or an oversized ledger.
     If mutation is `unknown` or committed but verification is uncertain, do not
     reuse old guards; run the returned read-only reconciliation command.
+20. For `transport.acceptance_unjournaled`, preserve the exact private CLI
+    error and never resend. Follow [receipt reconciliation](docs/PROJECT_JOURNAL.md#reconcile-a-known-accepted-send-whose-receipt-was-not-journaled)
+    only after the operator directly confirms the project, sender, intent
+    and both digests. Stop if either session has been replaced, proof is
+    missing or the journal conflicts. Never repeat a repair automatically.
 
 The journal is required audit history but is not a broker, inbox, database,
 daemon, delivery service, source of truth about reported work, or source of

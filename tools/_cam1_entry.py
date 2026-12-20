@@ -34,6 +34,7 @@ _LIVE_PROJECT_COMMANDS = frozenset(
         ("onboarding", "inspect-self"),
         ("onboarding", "prepare"),
         ("onboarding", "confirm"),
+        ("journal", "reconcile-accepted"),
     }
 )
 _GLOBAL_VALUE_OPTIONS = frozenset(
@@ -170,12 +171,13 @@ def _requires_live_transport_sources(arguments: list[str]) -> bool:
 
 
 def _requires_live_project_sources(arguments: list[str]) -> bool:
-    """Recognize live onboarding even when another argument is malformed."""
+    """Recognize guarded project work even when another argument is malformed."""
 
     if _project_command(arguments) in _LIVE_PROJECT_COMMANDS:
         return True
-    return "onboarding" in arguments and any(
-        command in arguments for _domain, command in _LIVE_PROJECT_COMMANDS
+    return any(
+        domain in arguments and command in arguments
+        for domain, command in _LIVE_PROJECT_COMMANDS
     )
 
 
