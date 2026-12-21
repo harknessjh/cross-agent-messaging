@@ -750,6 +750,26 @@ Remote Control, and other nonlocal rows. Locality and activity are separate:
 `busy` is addressable scheduling state, not proof of delivery or handling. Do
 not use any display name or short ref without the full-session preflight.
 
+After a rename, Claude Code can temporarily show a previous name before the
+session kind. For example, the following synthetic row uses the field order
+observed with Claude Code 2.1.353.
+
+```text
+worker [abcdef] · says it was old worker until 1m ago · interactive · idle · started 4m ago
+```
+
+CAM can use this row once the **current** name and kind agree with the bound
+session and fresh Agent View. The previous name cannot confirm a binding.
+A second row sharing the current name with a rename row blocks correlation
+even if one of the two rows is unavailable.
+
+A middle dot in the old name can split the note. CAM excludes a rename row
+if a later field contains the word `until`, even in ordinary descriptive
+text. It also checks the full note for nonlocal markers such as `cloud`.
+If a note blocks discovery, check again with `claude-preflight` after it
+clears. A failed discovery alone is no reason to re-enroll the participant
+or resend a message.
+
 Claude Code 2.1.251 was observed to spell one background kind as `background`
 in Agent View and `bg` in `ListAgents`; the same spelling difference was
 reported for 2.1.29x. The reference helper recognizes `bg` as a narrow alias for
@@ -1259,6 +1279,14 @@ what the current probe observed, not why a peer is unavailable:
 - `list_agents` counts local/addressable and excluded rows. Its selected rows
   are **mutable-name matches, not UUID-confirmed identities**. A matching row
   in an excluded state is different from no observed match.
+- `kind_unrecognized` means the listing did not supply a recognized kind
+  in the expected position. The diagnostic hides both the unexpected field
+  and the following field because either may contain a former session name.
+- `rename_note: true` marks a matching row with a possible rename note,
+  including excluded rows. `rename_note_match_count` counts such matches
+  even if some rows are omitted. A field beginning with `says it was` in
+  the wrong position can also trigger this safeguard. Check the current
+  session in fresh preflight before deciding whether a binding needs attention.
 - `not_observed` means that stage was never reached; `not_parsed` means no
   usable parsed inventory was established. Neither means an empty inventory.
 - Probe failures can report an exit code, exception class and stderr presence

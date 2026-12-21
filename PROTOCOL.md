@@ -972,6 +972,18 @@ activity may change between observations. This consistency check does not
 authenticate a UUID-to-ref mapping. The adapter cannot recover duplicate-key
 information already discarded by an upstream SDK.
 
+For a recent rename the reference adapter accepts one leading
+`says it was <previous name> until <digits>s ago` field or its minutes
+(`m`) equivalent immediately before the kind. The next two columns MUST
+supply kind and state in order. The adapter MUST NOT search through later
+columns for a usable kind or match the previous name as an identity or
+address. The complete row metadata remains subject to the nonlocal checks.
+The adapter excludes rows with a repeated or misplaced note prefix. After
+a leading note, the word `until` in any later field also excludes the row,
+regardless of case or age format. It can mark the end of a previous name
+split across columns. A second row with the same current name as a rename
+row blocks correlation even when only one appears addressable.
+
 ### Send
 
 ```text

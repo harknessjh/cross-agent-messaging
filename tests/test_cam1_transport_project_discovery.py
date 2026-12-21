@@ -28,6 +28,95 @@ else:
 
 
 class ProjectTransportDiscoveryTests(ProjectBoundTransportTestCase):
+    def test_recent_rename_uses_current_label_only_and_refreshes_before_send(self):
+        self.add_claude_participant()
+        self.add_codex_participant()
+        raw = build_first_contact()
+        envelope = self.private_envelope("rename.json", raw)
+        marker = self.base / "rename.called"
+        receipt = {"success": True, "msg_id": "00000000-0000-4000-8000-000000000900"}
+        for ref, age, command in (
+            ("abcdef", "12s", "claude-preflight"),
+            ("fedcba", "1m", "claude-send"),
+        ):
+            binary = self.fake_claude(
+                returned=receipt,
+                peer_listing=(
+                    f"Peer sessions (1):\n  local-worker [{ref}]  ·  "
+                    f"says it was private-old-label until {age} ago  ·  "
+                    "interactive  ·  busy  ·  started 3m ago"
+                ),
+                expected_message=raw,
+                marker=marker,
+            )
+            extra = ["--envelope", str(envelope)] if command == "claude-send" else []
+            result = self.run_transport(
+                command, "--participant", "local-worker", *extra, claude_bin=binary
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertNotIn("private-old-label", result.stdout + result.stderr)
+            participant = (
+                state.StateStore(self.binding).snapshot().roster.select("local-worker")
+            )
+            self.assertEqual(participant.binding.generation, 1)
+            self.assertEqual(participant.route.address, f"local-worker [{ref}]")
+            if command == "claude-preflight":
+                self.assertEqual(json.loads(result.stdout)["route"]["state"], "busy")
+                self.assertFalse(marker.exists())
+            else:
+                self.assertEqual(
+                    json.loads(result.stdout)["status"], "transport_accepted"
+                )
+                self.assertEqual(marker.read_text(), "called\n")
+        records = journal.replay_records(self.binding)
+        self.assertNotIn("private-old-label", json.dumps(records))
+        events = [r["event_type"] for r in records]
+        self.assertEqual(events.count("message.outbound.intent"), 1)
+        self.assertEqual(events.count("transport.accepted"), 1)
+
+    def test_split_rename_never_reaches_intent_or_product_send(self):
+        self.add_claude_participant()
+        self.add_codex_participant()
+        envelope = self.private_envelope("split-rename.json", build_first_contact())
+        for tail in (
+            " · private-right until 2s ago · interactive · shell",
+            " · private-right until 1h ago · bg · shell",
+            "\u2028private-right until 2s ago · bg · shell",
+        ):
+            with self.subTest(tail=tail):
+                self.assert_split_rename_blocked(tail, str(envelope))
+
+    def assert_split_rename_blocked(self, tail: str, envelope: str) -> None:
+        marker = self.base / "split-rename.called"
+        binary = self.fake_claude(
+            returned={"success": True},
+            peer_listing=(
+                "Peer sessions (1):\n  local-worker [abcdef] · "
+                f"says it was private-left until 1m ago · interactive · idle{tail}"
+            ),
+            marker=marker,
+        )
+        before = self.binding.journal_path.read_bytes()
+        for command in ("claude-list", "claude-preflight", "claude-send"):
+            args = [] if command == "claude-list" else ["--participant", "local-worker"]
+            if command == "claude-send":
+                args.extend(["--envelope", envelope])
+            result = self.run_transport(command, *args, claude_bin=binary)
+            for fragment in ("private-left", "private-right"):
+                self.assertNotIn(fragment, result.stdout + result.stderr)
+            if command == "claude-list":
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["agents"], [])
+            else:
+                self.assertEqual(result.returncode, 2, result.stderr)
+                error = json.loads(result.stderr)["error"]
+                self.assertEqual(error["code"], "claude.route_not_found")
+                row = error["diagnostics"]["list_agents"]["rows"][0]
+                self.assertEqual(row["selection_reason"], "kind_unrecognized")
+                self.assertTrue(row["rename_note"])
+            self.assertFalse(marker.exists())
+            self.assertEqual(self.binding.journal_path.read_bytes(), before)
+
     def test_background_alias_passes_project_preflight_and_send(self) -> None:
         self.add_claude_participant(kind="background")
         self.add_codex_participant()
@@ -273,6 +362,17 @@ class ProjectTransportDiscoveryTests(ProjectBoundTransportTestCase):
         )
 
     def test_changed_claude_product_name_requires_stable_rebinding(self) -> None:
+        self.assert_label_mismatch_blocks_send(listing=None)
+
+    def test_previous_name_cannot_substitute_for_a_bound_label(self) -> None:
+        self.assert_label_mismatch_blocks_send(
+            listing=(
+                "Peer sessions (1):\n  renamed-worker [abcdef] · "
+                "says it was local-worker until 12s ago · interactive · idle"
+            )
+        )
+
+    def assert_label_mismatch_blocks_send(self, *, listing: str | None) -> None:
         self.add_claude_participant()
         self.add_codex_participant()
         marker = self.base / "changed-name.called"
@@ -282,6 +382,7 @@ class ProjectTransportDiscoveryTests(ProjectBoundTransportTestCase):
                 "msg_id": "00000000-0000-4000-8000-000000000901",
             },
             peer_name="renamed-worker",
+            peer_listing=listing,
             marker=marker,
         )
         envelope = self.private_envelope("changed-name.json", build_first_contact())
