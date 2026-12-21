@@ -445,6 +445,35 @@ def agent_view_diagnostics(
     )
 
 
+def _list_agents_row(peer: Peer) -> dict[str, Any]:
+    """Do not echo arbitrary text in place of a session kind or shifted state."""
+
+    summary = {"local": peer.local, "addressable": peer.addressable}
+    if (
+        canonical_session_kind(peer.kind) not in LOCAL_SESSION_KINDS
+        and peer.kind.lower() not in NONLOCAL_MARKERS
+    ):
+        row = {
+            **summary,
+            **_kind_state("unrecognized", "unknown"),
+            "selection_reason": "kind_unrecognized",
+        }
+        if peer.kind.lower().startswith("says it was"):
+            row["hint"] = "A recent rename can add a temporary listing note."
+        return row
+    if not peer.local:
+        reason = "nonlocal"
+    elif not peer.addressable:
+        reason = "state_or_kind_not_addressable"
+    else:
+        reason = "eligible_candidate"
+    return {
+        **summary,
+        **_kind_state(peer.kind, peer.state),
+        "selection_reason": reason,
+    }
+
+
 def list_agents_diagnostics(
     session: AgentViewSession, peers: tuple[Peer, ...]
 ) -> LocalDiagnostics:
@@ -465,21 +494,7 @@ def list_agents_diagnostics(
                 ),
                 "match_basis": "mutable_name_only_not_uuid_identity",
                 "name_match_count": len(matches),
-                "rows": [
-                    {
-                        **_kind_state(peer.kind, peer.state),
-                        "local": peer.local,
-                        "addressable": peer.addressable,
-                        "selection_reason": (
-                            "nonlocal"
-                            if not peer.local
-                            else "eligible_candidate"
-                            if peer.addressable
-                            else "state_or_kind_not_addressable"
-                        ),
-                    }
-                    for peer in matches[:8]
-                ],
+                "rows": [_list_agents_row(peer) for peer in matches[:8]],
                 "rows_omitted": max(0, len(matches) - 8),
             },
         }

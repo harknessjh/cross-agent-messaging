@@ -1259,6 +1259,11 @@ what the current probe observed, not why a peer is unavailable:
 - `list_agents` counts local/addressable and excluded rows. Its selected rows
   are **mutable-name matches, not UUID-confirmed identities**. A matching row
   in an excluded state is different from no observed match.
+- `kind_unrecognized` means the listing did not supply a recognized kind
+  in the expected position. The diagnostic hides both the unexpected field
+  and the following field because either may contain a former session name.
+  A rename hint describes a possible temporary note. Check the current
+  session in fresh preflight before deciding whether a binding needs attention.
 - `not_observed` means that stage was never reached; `not_parsed` means no
   usable parsed inventory was established. Neither means an empty inventory.
 - Probe failures can report an exit code, exception class and stderr presence

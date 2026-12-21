@@ -196,6 +196,38 @@ class DiscoveryDiagnosticTests(unittest.TestCase):
             absent.exception.diagnostics.as_dict()["list_agents"]["name_match_count"], 0
         )
 
+    def test_unrecognized_kind_is_distinct_from_nonlocal_and_hides_free_text(self):
+        for kind, state, reason in (
+            ("unfamiliar private-token", "idle", "kind_unrecognized"),
+            ("cloud", "idle", "nonlocal"),
+            ("interactive", "Remote Control", "nonlocal"),
+            ("interactive", "shell", "state_or_kind_not_addressable"),
+        ):
+            with self.subTest(kind=kind):
+                peers = routing.parse_list_agents_peers(
+                    f"{PRIVATE_LABEL} [abcdef] · {kind} · {state}"
+                )
+                facts = routing.list_agents_diagnostics(session(), peers).as_dict()
+                row = facts["list_agents"]["rows"][0]
+                self.assertEqual(row["selection_reason"], reason)
+                self.assertFalse(row["addressable"])
+                self.assert_private_values_absent(facts)
+                self.assertNotIn("private-token", json.dumps(facts))
+                self.assertNotIn("hint", row)
+
+    def test_split_rename_note_does_not_disclose_either_name_fragment(self):
+        peers = routing.parse_list_agents_peers(
+            f"{PRIVATE_LABEL} [abcdef] · says it was private-left · "
+            "private-right until 3s ago · interactive · idle"
+        )
+        self.assertFalse(peers[0].addressable)
+        facts = routing.list_agents_diagnostics(session(), peers).as_dict()
+        self.assert_private_values_absent(facts)
+        row = facts["list_agents"]["rows"][0]
+        self.assertEqual(row["selection_reason"], "kind_unrecognized")
+        self.assertIn("rename", row["hint"])
+        self.assertNotIn("private-", json.dumps(facts))
+
     def test_route_ambiguity_kind_and_target_mismatch_keep_codes(self):
         for peers, target, code in (
             ((peer(), peer(ref="bbbbbb")), None, "claude.route_ambiguous"),
