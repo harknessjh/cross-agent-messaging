@@ -9,7 +9,7 @@ import json
 import re
 import unicodedata
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from .protocol import LocalDiagnostics
@@ -28,6 +28,13 @@ ADDRESSABLE_SESSION_STATES = frozenset({"busy", "idle", "running", "waiting"})
 NONLOCAL_MARKERS = ("cloud", "remote control", "other machine")
 PEER_NAME_PATTERN = re.compile(r"^(?P<name>.+?) \[(?P<ref>[0-9a-fA-F]{6})\]$")
 AGENT_VIEW_ID_PATTERN = re.compile(r"^[0-9a-fA-F]{8}$")
+# Claude Code 2.1.353 inserts a temporary field directly before the kind.
+# Recognize malformed notes for redaction only. Only the exact form can shift
+# the columns by one, and the previous name can never select a peer.
+_RENAME_PREFIX = re.compile(r"says\s+it\s+was\b", re.IGNORECASE)
+_RENAME_NOTE = re.compile(r"says it was \S(?:.{0,254}\S)? until [0-9]+[sm] ago")
+_RENAME_CLOSING_WORD = re.compile(r"\buntil\b", re.IGNORECASE)
+_UNPARSED_RENAME = "unrecognized_rename_note"
 
 
 def canonical_session_kind(kind: str) -> str:
@@ -92,6 +99,7 @@ class Peer:
     details: tuple[str, ...]
     local: bool
     addressable: bool
+    rename_note: bool = False
 
     @property
     def qualified_address(self) -> str:
@@ -313,6 +321,37 @@ def parse_agent_view_sessions(raw: bytes) -> dict[str, tuple[AgentViewSession, .
     return {session_id: tuple(rows) for session_id, rows in grouped.items()}
 
 
+def _require_listing_columns(columns: tuple[str, ...]) -> None:
+    if len(columns) < 2 or not columns[0] or not columns[1]:
+        raise RoutingError(
+            "claude.list_format", "Claude ListAgents row lacks kind or state"
+        )
+
+
+def _listing_columns(metadata: tuple[str, ...]) -> tuple[tuple[str, ...], bool]:
+    """Return routing columns and whether a rename note was present."""
+
+    if metadata and _RENAME_PREFIX.match(metadata[0]):
+        first, rest = metadata[0], metadata[1:]
+        # A split name can contain a complete-looking note, fake routing
+        # columns or empty fragments. Veto a later closing word even for
+        # unknown ages, before interpreting any fragment as a column.
+        if (
+            not first.isprintable()
+            or not _RENAME_NOTE.fullmatch(first)
+            or any(_RENAME_CLOSING_WORD.search(field) for field in rest)
+            or any(_RENAME_PREFIX.match(field) for field in rest)
+        ):
+            return (_UNPARSED_RENAME, "unknown"), True
+        _require_listing_columns(rest)
+        return rest, True
+
+    _require_listing_columns(metadata)
+    if any(_RENAME_PREFIX.match(field) for field in metadata[1:]):
+        return (_UNPARSED_RENAME, "unknown"), True
+    return metadata, False
+
+
 def parse_list_agents_peers(listing: str) -> tuple[Peer, ...]:
     """Parse bounded human-readable MCP ``ListAgents`` rows, failing closed."""
 
@@ -323,22 +362,34 @@ def parse_list_agents_peers(listing: str) -> tuple[Peer, ...]:
         )
     peers: list[Peer] = []
     qualified_addresses: set[str] = set()
+    check_rename_tail = False
     for raw_line in listing.splitlines():
         parts = tuple(part.strip() for part in raw_line.strip().split("·"))
         matched = PEER_NAME_PATTERN.fullmatch(parts[0])
         if matched is None:
+            # A line break can hide a split note's tail on a non-row line.
+            # Keep the name/ref in the ambiguity check, discard its metadata.
+            if check_rename_tail and (
+                len(parts) > 1 or _RENAME_CLOSING_WORD.search(raw_line)
+            ):
+                peers[-1] = replace(
+                    peers[-1],
+                    kind=_UNPARSED_RENAME,
+                    state="unknown",
+                    details=(),
+                    local=False,
+                    addressable=False,
+                )
+                check_rename_tail = False
             continue
-        if len(parts) < 3 or not parts[1] or not parts[2]:
-            raise RoutingError(
-                "claude.list_format", "Claude ListAgents row lacks kind or state"
-            )
         metadata = parts[1:]
         if any(len(part) > 512 for part in metadata):
             raise RoutingError(
                 "claude.list_format", "Claude ListAgents metadata is too long"
             )
-        kind = metadata[0] if metadata else ""
-        state = metadata[1] if len(metadata) > 1 else ""
+        columns, rename_note = _listing_columns(metadata)
+        kind, state = columns[:2]
+        # Retain the complete original metadata for the locality veto.
         metadata_text = " ".join(metadata).lower()
         local = canonical_session_kind(kind) in LOCAL_SESSION_KINDS and not any(
             marker in metadata_text for marker in NONLOCAL_MARKERS
@@ -351,9 +402,10 @@ def parse_list_agents_peers(listing: str) -> tuple[Peer, ...]:
             ref=matched.group("ref").lower(),
             kind=kind,
             state=state,
-            details=metadata[2:],
+            details=columns[2:],
             local=local,
             addressable=addressable,
+            rename_note=rename_note,
         )
         if peer.qualified_address in qualified_addresses:
             raise RoutingError(
@@ -362,6 +414,7 @@ def parse_list_agents_peers(listing: str) -> tuple[Peer, ...]:
             )
         qualified_addresses.add(peer.qualified_address)
         peers.append(peer)
+        check_rename_tail = rename_note
         if len(peers) > MAX_LIST_AGENTS_PEERS:
             raise RoutingError(
                 "claude.list_size",
@@ -449,6 +502,8 @@ def _list_agents_row(peer: Peer) -> dict[str, Any]:
     """Do not echo arbitrary text in place of a session kind or shifted state."""
 
     summary = {"local": peer.local, "addressable": peer.addressable}
+    if peer.rename_note:
+        summary["rename_note"] = True
     if (
         canonical_session_kind(peer.kind) not in LOCAL_SESSION_KINDS
         and peer.kind.lower() not in NONLOCAL_MARKERS
@@ -458,7 +513,7 @@ def _list_agents_row(peer: Peer) -> dict[str, Any]:
             **_kind_state("unrecognized", "unknown"),
             "selection_reason": "kind_unrecognized",
         }
-        if peer.kind.lower().startswith("says it was"):
+        if peer.rename_note:
             row["hint"] = "A recent rename can add a temporary listing note."
         return row
     if not peer.local:
@@ -494,6 +549,7 @@ def list_agents_diagnostics(
                 ),
                 "match_basis": "mutable_name_only_not_uuid_identity",
                 "name_match_count": len(matches),
+                "rename_note_match_count": sum(peer.rename_note for peer in matches),
                 "rows": [_list_agents_row(peer) for peer in matches[:8]],
                 "rows_omitted": max(0, len(matches) - 8),
             },
@@ -630,30 +686,29 @@ def correlate_route(
     """Correlate unique mutable name to one fresh ListAgents address."""
 
     matching = [peer for peer in local_peers if peer.name == session.product_name]
-    if len(matching) != 1:
+    # A filtered-out rename row may itself belong to the selected UUID.
+    # Never substitute a different same-name address in either direction.
+    observed = local_peers if observed_peers is None else observed_peers
+    same_name = [peer for peer in observed if peer.name == session.product_name]
+    ambiguous_rename = len(same_name) > 1 and any(p.rename_note for p in same_name)
+    if len(matching) != 1 or ambiguous_rename:
         code = "claude.route_not_found" if not matching else "claude.route_ambiguous"
         raise RoutingError(
             code,
             "selected full sessionId does not map to one unique fresh ListAgents name/ref",
-            diagnostics=list_agents_diagnostics(
-                session, local_peers if observed_peers is None else observed_peers
-            ),
+            diagnostics=list_agents_diagnostics(session, observed),
         )
     peer = matching[0]
     if canonical_session_kind(peer.kind) != canonical_session_kind(session.kind):
         raise RoutingError(
             "claude.route_kind_mismatch",
             "Agent View and ListAgents disagree on the selected session kind",
-            diagnostics=list_agents_diagnostics(
-                session, local_peers if observed_peers is None else observed_peers
-            ),
+            diagnostics=list_agents_diagnostics(session, observed),
         )
     if requested_target is not None and peer.qualified_address != requested_target:
         raise RoutingError(
             "claude.target_session_mismatch",
             "requested target does not equal the fresh route for the selected sessionId",
-            diagnostics=list_agents_diagnostics(
-                session, local_peers if observed_peers is None else observed_peers
-            ),
+            diagnostics=list_agents_diagnostics(session, observed),
         )
     return ClaudeRoute(session=session, peer=peer)

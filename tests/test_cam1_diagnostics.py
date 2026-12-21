@@ -62,6 +62,305 @@ def peer(**changes):
     )
 
 
+class RenameNoteTests(unittest.TestCase):
+    NOTE = "says it was private-former-name until 2m ago"
+
+    def parse(self, metadata):
+        (row,) = routing.parse_list_agents_peers(
+            f"Peer sessions (1):\n  {PRIVATE_LABEL} [abcdef]  ·  {metadata}"
+        )
+        return row
+
+    def test_observed_note_positions_retain_only_current_route_fields(self):
+        for old_name, age, kind, activity in (
+            ("former worker", "12s", "interactive", "idle"),
+            ("ancien équipier", "1m", "interactive", "busy"),
+            ("worker [fedcba]", "0s", "bg", "waiting"),
+            ("interactive", "9m", "background", "running"),
+        ):
+            with self.subTest(age=age, kind=kind):
+                metadata = f"{kind} · {activity} · started 2h ago"
+                row = self.parse(f"says it was {old_name} until {age} ago · {metadata}")
+                self.assertEqual(row.as_dict(), self.parse(metadata).as_dict())
+                self.assertTrue(row.rename_note)
+                selected = session(kind=routing.canonical_session_kind(kind))
+                route = routing.correlate_route(selected, (row,))
+                self.assertEqual(
+                    route.peer.qualified_address, f"{PRIVATE_LABEL} [abcdef]"
+                )
+                self.assertEqual(row.details, ("started 2h ago",))
+                self.assertNotIn("says it was", json.dumps(row.as_dict()))
+
+    def test_ordinary_busy_row_keeps_descriptive_text(self):
+        text = "status says it was busy until now"
+        row = self.parse(f"interactive · busy · {text}")
+        self.assertTrue(row.addressable)
+        self.assertEqual(row.details, (text,))
+        # Match the closing word, not a substring of an ordinary detail.
+        row = self.parse(f"{self.NOTE} · interactive · busy · untilled field")
+        self.assertTrue(row.addressable)
+        self.assertEqual(row.details, ("untilled field",))
+
+    def assert_rename_excluded(self, row):
+        self.assertTrue(row.rename_note)
+        self.assertFalse(row.local)
+        self.assertFalse(row.addressable)
+        self.assertEqual(row.details, ())
+        facts = routing.list_agents_diagnostics(session(), (row,)).as_dict()
+        summary = facts["list_agents"]["rows"][0]
+        self.assertEqual(summary["selection_reason"], "kind_unrecognized")
+        self.assertTrue(summary["rename_note"])
+        # The current display name belongs in the listing, never in diagnostics.
+        listing = row.as_dict()
+        self.assertEqual(listing.pop("name"), PRIVATE_LABEL)
+        self.assertNotIn("private-", json.dumps((listing, facts)))
+
+    def test_second_closing_word_excludes_unfamiliar_ages_and_free_text(self):
+        for tail in (
+            "private-tail until 1h ago · bg · shell",
+            "private-tail until now · bg · shell",
+            "private-tail UNTIL yesterday · bg · shell",
+            "until 5s ago · bg · shell",
+            "status says it was busy until now",
+        ):
+            with self.subTest(tail=tail):
+                row = self.parse(f"{self.NOTE} · interactive · idle · {tail}")
+                self.assert_rename_excluded(row)
+
+    def test_continuation_after_rename_withholds_only_the_affected_peer(self):
+        for separator in (
+            "\n",
+            "\r",
+            "\r\n",
+            "\v",
+            "\f",
+            "\x1c",
+            "\x1d",
+            "\x1e",
+            "\x85",
+            "\u2028",
+            "\u2029",
+        ):
+            with self.subTest(separator=repr(separator)):
+                rows = routing.parse_list_agents_peers(
+                    f"{PRIVATE_LABEL} [abcdef] · {self.NOTE} · interactive · idle"
+                    f"{separator}private-tail until 5s ago · bg · shell\n"
+                    "other [bbbbbb] · interactive · idle"
+                )
+                first, other = rows
+                self.assert_rename_excluded(first)
+                self.assertTrue(other.addressable)
+                self.assertEqual(other.name, "other")
+
+    def test_suspicious_continuation_preserves_name_for_collision_check(self):
+        for continuation in ("private-tail UNTIL now", "private-tail · bg · shell"):
+            with self.subTest(continuation=continuation):
+                rows = routing.parse_list_agents_peers(
+                    f"{PRIVATE_LABEL} [abcdef] · {self.NOTE} · interactive · idle\n"
+                    f"\n{continuation}\n"
+                    f"{PRIVATE_LABEL} [bbbbbb] · interactive · idle"
+                )
+                self.assert_rename_excluded(rows[0])
+                self.assertTrue(rows[1].addressable)
+                with self.assertRaises(routing.RoutingError) as caught:
+                    routing.correlate_route(session(), (rows[1],), observed_peers=rows)
+                self.assertEqual(caught.exception.code, "claude.route_ambiguous")
+
+    def test_continuation_cannot_be_hidden_by_a_kind_looking_like_a_placeholder(self):
+        row = self.parse(
+            f"{self.NOTE} · unrecognized_rename_note · private-state · private-detail"
+            "\u2028private-tail until 1h ago · bg · shell"
+        )
+        self.assert_rename_excluded(row)
+
+    def test_complete_rename_before_another_row_or_trailing_text(self):
+        rows = routing.parse_list_agents_peers(
+            f"{PRIVATE_LABEL} [abcdef] · {self.NOTE} · interactive · idle\r\n"
+            "ordinary footer\r\n\r\nother [bbbbbb] · bg · waiting\r\n"
+        )
+        self.assertEqual([p.addressable for p in rows], [True, True])
+        self.assertEqual([p.rename_note for p in rows], [True, False])
+
+    def test_later_field_starting_like_a_note_is_withheld_even_on_plain_rows(self):
+        for metadata in (
+            "interactive · says it was private-old until 8m ago",
+            "interactive · idle · says it was private-old until 8m ago",
+            "interactive · idle · says it was busy until now",
+        ):
+            with self.subTest(metadata=metadata):
+                self.assert_rename_excluded(self.parse(metadata))
+
+    def test_empty_fragment_in_previous_name_does_not_hide_other_peers(self):
+        for left in ("private-left", "private-left until 1m ago"):
+            with self.subTest(left=left):
+                rows = routing.parse_list_agents_peers(
+                    f"{PRIVATE_LABEL} [abcdef] · says it was {left} · · "
+                    "private-right until 2m ago · interactive · idle\n"
+                    "other [bbbbbb] · interactive · idle"
+                )
+                excluded, healthy = rows
+                self.assert_rename_excluded(excluded)
+                route = routing.correlate_route(
+                    session(product_name="other"), (healthy,), observed_peers=rows
+                )
+                self.assertEqual(route.peer.qualified_address, "other [bbbbbb]")
+
+    def test_no_scanning_or_guessing_for_malformed_and_repeated_notes(self):
+        for bad in (
+            "says   it was private-former-name until 1m ago",
+            "Says it was private-former-name until 1m ago",
+            f"says it was {'x' * 257} until 1m ago",
+            "says it was private-former-name until 1m",
+            "says it was private-former-name until 1h ago",
+            "says it was private-former-name until ١m ago",
+            "says it was private-former-name until -1s ago",
+            "says it was  until 1m ago",
+            "says it was private-former-name\tuntil 1m ago",
+            "says it was private-former-name\u202e until 1m ago",
+            "says it was private-former-name · other-fragment until 1m ago",
+            self.NOTE + " trailing words",
+            self.NOTE + " · " + self.NOTE,
+            self.NOTE + " · interactive · idle · other-fragment until 5s ago",
+            "unexpected · " + self.NOTE,
+        ):
+            with self.subTest(bad=bad):
+                row = self.parse(bad + " · interactive · idle")
+                self.assertFalse(row.local)
+                self.assertFalse(row.addressable)
+                facts = routing.list_agents_diagnostics(session(), (row,)).as_dict()
+                for output in (row.as_dict(), facts):
+                    self.assertNotIn("private-former-name", json.dumps(output))
+                    self.assertNotIn("other-fragment", json.dumps(output))
+
+    def test_note_cannot_replace_a_required_column_or_avoid_size_checks(self):
+        for metadata in (
+            "· " + self.NOTE + " · interactive · idle",
+            self.NOTE,
+            self.NOTE + " · interactive",
+            self.NOTE + " · · idle",
+            self.NOTE + " · interactive · · idle",
+            f"says it was {'x' * 512} until 2m ago · interactive · idle",
+        ):
+            with (
+                self.subTest(metadata=metadata),
+                self.assertRaises(routing.RoutingError) as err,
+            ):
+                self.parse(metadata)
+            self.assertEqual(err.exception.code, "claude.list_format")
+
+    def test_locality_and_activity_remain_separate(self):
+        for metadata, local in (
+            ("interactive · shell", True),
+            ("bg · exited", True),
+            ("interactive · unfamiliar", True),
+            ("unknown · interactive · idle", False),
+            ("cloud · idle", False),
+            ("interactive · busy · other machine", False),
+            ("bg · idle · Remote Control", False),
+            ("interactive · running · CLOUD", False),
+            ("interactive · idle · " + self.NOTE, False),
+        ):
+            with self.subTest(metadata=metadata):
+                row = self.parse(self.NOTE + " · " + metadata)
+                self.assertEqual(row.local, local)
+                self.assertFalse(row.addressable)
+                facts = routing.list_agents_diagnostics(session(), (row,)).as_dict()
+                self.assertNotIn("private-former-name", json.dumps(facts))
+                self.assertNotIn("private-former-name", json.dumps(row.as_dict()))
+        marked = self.parse(
+            "says it was cloud worker until 1m ago · interactive · idle"
+        )
+        self.assertFalse(marked.local)
+        self.assertFalse(marked.addressable)
+        summary = routing.list_agents_diagnostics(session(), (marked,)).as_dict()
+        row = summary["list_agents"]["rows"][0]
+        self.assertEqual(row["selection_reason"], "nonlocal")
+        self.assertTrue(row["rename_note"])
+        self.assertNotIn("cloud worker", json.dumps(summary))
+
+    def test_excluded_same_name_cannot_hide_a_rename_ambiguity(self):
+        for first, second in (
+            (self.NOTE + " · interactive · shell", "interactive · idle"),
+            (
+                "says it was private-left · right until 1m ago · interactive · idle",
+                "interactive · idle",
+            ),
+            ("interactive · shell", self.NOTE + " · interactive · idle"),
+        ):
+            with self.subTest(first=first, second=second):
+                rows = (self.parse(first), replace(self.parse(second), ref="bbbbbb"))
+                eligible = tuple(p for p in rows if p.addressable)
+                self.assertEqual(len(eligible), 1)
+                with self.assertRaises(routing.RoutingError) as caught:
+                    routing.correlate_route(session(), eligible, observed_peers=rows)
+                self.assertEqual(caught.exception.code, "claude.route_ambiguous")
+                facts = caught.exception.diagnostics.as_dict()
+                self.assertEqual(facts["list_agents"]["name_match_count"], 2)
+                self.assertEqual(facts["list_agents"]["rename_note_match_count"], 1)
+                self.assertEqual(
+                    [r.get("rename_note", False) for r in facts["list_agents"]["rows"]],
+                    [p.rename_note for p in rows],
+                )
+                self.assertNotIn("private-", json.dumps(facts))
+                other = replace(
+                    next(p for p in rows if not p.addressable), name="other"
+                )
+                route = routing.correlate_route(
+                    session(), eligible, observed_peers=(*eligible, other)
+                )
+                self.assertEqual(route.peer, eligible[0])
+
+    def test_rename_collision_is_visible_even_when_its_row_is_omitted(self):
+        excluded = tuple(
+            peer(state="shell", addressable=False, ref=f"{n:06x}") for n in range(8)
+        )
+        candidate = self.parse(f"{self.NOTE} · interactive · busy")
+        with self.assertRaises(routing.RoutingError) as caught:
+            routing.correlate_route(
+                session(), (candidate,), observed_peers=(*excluded, candidate)
+            )
+        self.assertEqual(caught.exception.code, "claude.route_ambiguous")
+        facts = caught.exception.diagnostics.as_dict()["list_agents"]
+        self.assertEqual(facts["rows_omitted"], 1)
+        self.assertEqual(facts["rename_note_match_count"], 1)
+        self.assertNotIn("private-", json.dumps(facts))
+
+    def test_note_does_not_override_kind_name_ref_or_uniqueness_checks(self):
+        row = self.parse(self.NOTE + " · interactive · idle")
+        self.assertTrue(row.addressable)
+        for selected, rows, target, code in (
+            (session(kind="background"), (row,), None, "claude.route_kind_mismatch"),
+            (
+                session(product_name="private-former-name"),
+                (row,),
+                None,
+                "claude.route_not_found",
+            ),
+            (
+                session(),
+                (row,),
+                f"{PRIVATE_LABEL} [bbbbbb]",
+                "claude.target_session_mismatch",
+            ),
+            (session(), (row, peer(ref="bbbbbb")), None, "claude.route_ambiguous"),
+        ):
+            with (
+                self.subTest(code=code),
+                self.assertRaises(routing.RoutingError) as err,
+            ):
+                routing.correlate_route(selected, rows, requested_target=target)
+            self.assertEqual(err.exception.code, code)
+            self.assertNotIn(
+                "private-former-name", json.dumps(err.exception.diagnostics.as_dict())
+            )
+        with self.assertRaises(routing.RoutingError) as duplicate:
+            routing.parse_list_agents_peers(
+                f"worker [abcdef] · {self.NOTE} · interactive · idle\n"
+                "worker [ABCDEF] · interactive · idle"
+            )
+        self.assertEqual(duplicate.exception.code, "claude.target_ambiguous")
+
+
 class DiscoveryDiagnosticTests(unittest.TestCase):
     def assert_private_values_absent(self, facts):
         text = json.dumps(facts, separators=(",", ":"))
@@ -200,6 +499,7 @@ class DiscoveryDiagnosticTests(unittest.TestCase):
         for kind, state, reason in (
             ("unfamiliar private-token", "idle", "kind_unrecognized"),
             ("cloud", "idle", "nonlocal"),
+            ("cloud session", "idle", "kind_unrecognized"),
             ("interactive", "Remote Control", "nonlocal"),
             ("interactive", "shell", "state_or_kind_not_addressable"),
         ):
@@ -213,6 +513,8 @@ class DiscoveryDiagnosticTests(unittest.TestCase):
                 self.assertFalse(row["addressable"])
                 self.assert_private_values_absent(facts)
                 self.assertNotIn("private-token", json.dumps(facts))
+                self.assertNotIn("cloud session", json.dumps(facts))
+                self.assertNotIn("rename_note", row)
                 self.assertNotIn("hint", row)
 
     def test_split_rename_note_does_not_disclose_either_name_fragment(self):

@@ -178,12 +178,34 @@ reported as unavailable, and cloud or Remote Control rows are nonlocal.
 Duplicate-name, multiple-live-representation, ambiguous, and mismatched rows
 fail closed. It neither connects to the session UDS nor exposes an MCP URL.
 
+A disposable interactive session on Claude Code 2.1.353 showed one
+`says it was … until … ago` field between the current address and kind,
+with seconds and then minutes. A middle dot in the previous name split the
+note into separate fields. This observation was limited to local discovery.
+
+The parser checks field sizes before removing one exact note. A malformed
+note can contain empty fragments. CAM withholds that row's metadata from
+listings and diagnostics while retaining the name and ref for ambiguity
+checks. Missing kind or state columns on ordinary rows or immediately after
+a valid note still fail parsing. A field starting with `says it was` in any
+other position excludes the row, even when it could be descriptive text.
+
+A later field containing the word `until` can reveal a split old name
+whose first fragment looks complete. The parser also excludes a rename row
+if a non-row line before the next peer contains a middle dot or that word.
+These checks can exclude a legitimate row temporarily. Line breaks in old
+names were tested only with synthetic inputs. A complete peer row printed
+on a separate line is indistinguishable from any other listing entry.
+The synthetic transport tests also cover the `bg` alias, stale binding
+rejection, fresh route correlation and failure before outbound intent.
+
 Discovery failures now carry bounded local diagnostics through selection,
 onboarding, the native transport wrappers and CLI output. They distinguish a
 UUID absent from the observed inventory from a present-but-excluded row,
-retain excluded `ListAgents` rows only for diagnostic counts, and identify
-refresh changes without copying private routing identifiers or paths. The
-eligible selection tuple, process-backed precedence and all gates are
+count excluded `ListAgents` rows, and identify refresh changes without
+copying private routing identifiers or paths. A matching rename row also
+blocks selection of a second same-name peer even if only one row is
+addressable. For Agent View, process-backed precedence and all gates are
 unchanged. State-only activity changes still do not count as stable-identity
 drift. Doctor warns non-fatally on a parsed empty Agent View inventory without
 adding a `ListAgents` probe. Onboarding's discarded stderr stays discarded.
